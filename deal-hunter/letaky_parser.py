@@ -127,3 +127,44 @@ def poloziek_z_letaku(strany: list[str]) -> list[Polozka]:
     for n, t in enumerate(strany, 1):
         out.extend(poloziek_zo_strany(t, n))
     return out
+
+
+# ── FRESH ────────────────────────────────────────────────────────────
+# Text leták Fresh je čistý: názov, na konci riadku nová cena a ďalší
+# riadok "-21/percent.smcp6,99 €" (zľava a pôvodná cena), potom "5,49 €/kg".
+_FRESH_ZLAVA = re.compile(r"^-\s?(\d{1,2})/percent\.smcp\s*([\d]+[.,]\d{2})\s*€", re.I)
+_FRESH_CENA_NA_KONCI = re.compile(r"(?:^|\s)(\d{1,3}[.,]\d{2})\s*$")
+_FRESH_JEDNOTKOVA = re.compile(r"^[\d\s.,]+€\s*/\s*(kg|l|ks|100\s?g)\b", re.I)
+_FRESH_SUM = re.compile(r"^(\*|cena za\b|CHUTNÉ|MÄSOVÉ|NAŠE ZNAČKY|ZĽAVA|Platí|platí|Fresh|FRESH)", re.I)
+
+
+def poloziek_fresh(strany: list[str]) -> list[Polozka]:
+    out: list[Polozka] = []
+    for n, text in enumerate(strany, 1):
+        riadky = [r.strip() for r in text.splitlines()]
+        hranica = 0
+        for i, r in enumerate(riadky):
+            m = _FRESH_ZLAVA.match(r)
+            if not m or i == 0:
+                continue
+            pct = int(m.group(1))
+            stara = float(m.group(2).replace(",", "."))
+            cena_m = _FRESH_CENA_NA_KONCI.search(riadky[i - 1])
+            blok_start = hranica
+            hranica = i + 1
+            if i + 1 < len(riadky) and _FRESH_JEDNOTKOVA.match(riadky[i + 1]):
+                hranica = i + 2
+            if not cena_m:
+                continue
+            nova = float(cena_m.group(1).replace(",", "."))
+            if not (0 < nova < stara) or abs(round((1 - nova / stara) * 100) - pct) > 1:
+                continue
+            nazov_riadky = riadky[blok_start:i - 1] + [riadky[i - 1][:cena_m.start()].strip()]
+            cisté = [x for x in nazov_riadky if x and not _FRESH_SUM.match(x)
+                     and not _FRESH_JEDNOTKOVA.match(x)]
+            nazov = re.sub(r"\s+", " ", " ".join(cisté[-4:])).strip(" ,-*")
+            if len(nazov) < 4:
+                continue
+            g = _GRAMAZ.search(nazov)
+            out.append(Polozka(nazov, nova, stara, pct, g.group(0) if g else "", n))
+    return out

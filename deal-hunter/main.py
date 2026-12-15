@@ -166,7 +166,11 @@ def market_check(candidates: list[DealCandidate]) -> list[DealCandidate]:
     import trh
 
     zadarmo = [c for c in candidates if c.zadarmo]
-    ostatne = sorted((c for c in candidates if not c.zadarmo),
+    # Letákové dealy už majú porovnanie medzi reťazcami (scrapers/letaky.py),
+    # Pricemania potraviny väčšinou nepozná - preto idú bez ďalšej kontroly.
+    s_porovnanim = [c for c in candidates if not c.zadarmo and (c.trh or {}).get("zdroj") == "letáky reťazcov"]
+    zadarmo = zadarmo + s_porovnanim
+    ostatne = sorted((c for c in candidates if not c.zadarmo and c not in s_porovnanim),
                      key=lambda c: c.discount_percent, reverse=True)
     # Varianty toho istého produktu (veľkosti, farby) porovnáme len raz -
     # inak 40 porovnaní minie tričko v piatich veľkostiach.

@@ -62,3 +62,39 @@ def test_platnost_a_cerstvost():
 def test_leták_cez_novy_rok():
     pl = platnost_letaku("platí od stredy 30. 12. do utorka 5. 1. 2027")
     assert pl == (date(2026, 12, 30), date(2027, 1, 5))
+
+
+FRESH = """Bravčová
+krkovička
+bez kosti plátky 5.49
+-21/percent.smcp6,99 €
+5,49 €/kg
+Hovädzia 
+roštenka
+vysoká 2.15
+-10/percent.smcp2,39 €
+21,50 €/kg
+cena za 100g
+Kyslá
+smotana
+16% 200g
+*
+0.55
+-16/percent.smcp0,66 €
+2,75 €/kg
+Zlý
+produkt
+0.90
+-50/percent.smcp1,00 €
+"""
+
+
+def test_fresh_cita_polozky():
+    p = {x.nazov: x for x in lp.poloziek_fresh([FRESH])}
+    k = next(x for n, x in p.items() if "krkovička" in n)
+    assert (k.cena, k.povodna, k.zlava) == (5.49, 6.99, 21)
+    assert any("smotana" in n and x.cena == 0.55 for n, x in p.items())
+
+
+def test_fresh_nesediaca_zlava_sa_zahodi():
+    assert not any("Zlý" in x.nazov for x in lp.poloziek_fresh([FRESH]))

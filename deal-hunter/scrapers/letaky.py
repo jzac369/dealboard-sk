@@ -8,7 +8,12 @@ Spúšťa sa raz týždenne (LETAKY_LOV=true). Postup pre každý reťazec:
 Trhovú kontrolu (je to naozaj najnižšia cena?) robí main.py potom,
 rovnako ako pri iných zdrojoch.
 
-Zatiaľ: BILLA. Kaufland a Lidl pribudnú po overení ich formátu.
+Reťazce: BILLA (PDF cez Publitas) a Fresh (PDF z ich stránky). Kaufland a
+Lidl sa bez rozpoznávania obrazu čítať nedajú (rozdrobený text, obrázky).
+
+Najlacnejšie je tu "najlacnejšie medzi reťazcami v tomto týždni": položka
+postúpi, len ak ju vieme porovnať s rovnakým produktom z iného letáku
+a nikde nie je lacnejšia (podľa ceny za kg/l).
 """
 
 from __future__ import annotations
@@ -84,12 +89,12 @@ class LetakyScraper(BaseScraper):
 
     def fetch_candidates(self) -> list[DealCandidate]:
         out: list[DealCandidate] = []
-        for nazov, fn in (("BILLA", self._billa),):
+        for nazov, fn in (("BILLA", self._billa), ("FRESH", self._fresh)):
             try:
                 out.extend(fn())
             except Exception as e:                  # jeden reťazec nezhodí ostatné
                 logger.warning("Leták %s sa nepodarilo spracovať: %s", nazov, e)
-        return out
+        return najlacnejsie_medzi_retazcami(out)
 
     def _billa(self) -> list[DealCandidate]:
         import http_client
@@ -116,3 +121,81 @@ class LetakyScraper(BaseScraper):
             )
             for p in polozky
         ]
+
+    def _fresh(self) -> list[DealCandidate]:
+        import http_client
+
+        html = http_client.get(FRESH_STRANKA, check_robots=True) or ""
+        out: list[DealCandidate] = []
+        videne: set[tuple[str, float]] = set()
+        for nid, od, do in _FRESH_LETAKY.findall(html):
+            try:
+                platnost = (datetime.strptime(od, "%d.%m.%Y").date(), datetime.strptime(do, "%d.%m.%Y").date())
+            except ValueError:
+                continue
+            if not je_cerstvy(platnost):
+                logger.info("FRESH: leták %s nie je čerstvý (%s) - preskakujem", nid, platnost)
+                continue
+            strany = _stiahni_pdf_strany(f"https://ifresh.sk/newsletters/{nid}/download")
+            polozky = letaky_parser.poloziek_fresh(strany)
+            logger.info("FRESH: leták %s - %s, položiek %d", nid, platnost[1], len(polozky))
+            for p in polozky:
+                kluc = (p.nazov, p.cena)
+                if kluc in videne:                      # regionálne letáky sa prekrývajú
+                    continue
+                videne.add(kluc)
+                out.append(DealCandidate(
+                    title=p.nazov, deal_price=p.cena, original_price=p.povodna,
+                    explicit_discount_percent=p.zlava, url=FRESH_STRANKA, source="letak-fresh",
+                    store="Fresh", category_hint="potraviny", valid_until=platnost[1].strftime("%d.%m.%Y"),
+                    description=f"Akcia z letáku Fresh, platí do {platnost[1].strftime('%d.%m.%Y')} alebo do vypredania zásob.",
+                ))
+        return out
+
+
+FRESH_STRANKA = "https://ifresh.sk/newsletters"
+# "Platné 10.12.2026 - 16.12.2026 <a href="/newsletters/362/pdf""
+_FRESH_LETAKY = re.compile(
+    r"Platné\s+(\d{2}\.\d{2}\.\d{4})\s*-\s*(\d{2}\.\d{2}\.\d{4})\s*<a[^>]+href=\"/newsletters/(\d+)/pdf\"",
+    re.S)
+
+
+# ── Porovnanie medzi reťazcami ────────────────────────────────────────
+_STOP = {"cena", "balene", "balenie", "vybrane", "druhy", "rozne", "kus", "bal", "viac"}
+
+
+def _tokeny_produktu(nazov: str) -> set[str]:
+    import trh
+    return {t for t in trh.tokeny(nazov) if len(t) > 2 and t not in _STOP}
+
+
+def _cena_za_jednotku(c: DealCandidate) -> Optional[float]:
+    """Cena za kg alebo l, ak sa dá z názvu zistiť gramáž; inak None."""
+    m = letaky_parser._GRAMAZ.search(c.title)
+    if not m:
+        return None
+    mnozstvo = float(m.group(2).replace(",", ".")) * int(m.group(1) or 1)
+    unit = m.group(3).lower()
+    v = mnozstvo / (1000 if unit in ("g", "ml") else 1)
+    return round(c.deal_price / v, 3) if v > 0 else None
+
+
+def najlacnejsie_medzi_retazcami(kandidati: list[DealCandidate]) -> list[DealCandidate]:
+    """Ponechá položky, ktoré majú rovnaký produkt v inom reťazci a nie sú drahšie."""
+    info = [(c, _tokeny_produktu(c.title), _cena_za_jednotku(c)) for c in kandidati]
+    vyhra: list[DealCandidate] = []
+    for c, tk, jedn in info:
+        if jedn is None or len(tk) < 2:
+            continue
+        protivahy = []
+        for d, tk2, jedn2 in info:
+            if d.store == c.store or jedn2 is None or len(tk2) < 2:
+                continue
+            if len(tk & tk2) / min(len(tk), len(tk2)) >= 0.75:
+                protivahy.append(jedn2)
+        if protivahy and jedn <= min(protivahy):
+            c.trh = {"najnizsia": min([jedn] + protivahy), "obchodov": 1 + len(protivahy),
+                     "zdroj": "letáky reťazcov", "porovnane": date.today().isoformat(), "zhoda": 1.0}
+            vyhra.append(c)
+    logger.info("Porovnanie reťazcov: %d z %d položiek je najlacnejších", len(vyhra), len(kandidati))
+    return vyhra
