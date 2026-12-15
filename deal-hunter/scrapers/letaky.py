@@ -128,7 +128,7 @@ class LetakyScraper(BaseScraper):
         html = http_client.get(FRESH_STRANKA, check_robots=True) or ""
         out: list[DealCandidate] = []
         videne: set[tuple[str, float]] = set()
-        for nid, od, do in _FRESH_LETAKY.findall(html):
+        for od, do, nid in _FRESH_LETAKY.findall(html):
             try:
                 platnost = (datetime.strptime(od, "%d.%m.%Y").date(), datetime.strptime(do, "%d.%m.%Y").date())
             except ValueError:
@@ -156,7 +156,7 @@ class LetakyScraper(BaseScraper):
 FRESH_STRANKA = "https://ifresh.sk/newsletters"
 # "Platné 10.12.2026 - 16.12.2026 <a href="/newsletters/362/pdf""
 _FRESH_LETAKY = re.compile(
-    r"Platné\s+(\d{2}\.\d{2}\.\d{4})\s*-\s*(\d{2}\.\d{2}\.\d{4})\s*<a[^>]+href=\"/newsletters/(\d+)/pdf\"",
+    r"Platné\s+(\d{2}\.\d{2}\.\d{4})\s*-\s*(\d{2}\.\d{2}\.\d{4}).{0,600}?/newsletters/(\d+)/(?:pdf|download)",
     re.S)
 
 
