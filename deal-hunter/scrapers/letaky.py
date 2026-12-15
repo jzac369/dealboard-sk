@@ -1,0 +1,118 @@
+"""
+Zdroj: letáky reťazcov (týždenný lov, bez umelej inteligencie).
+
+Spúšťa sa raz týždenne (LETAKY_LOV=true). Postup pre každý reťazec:
+  1. nájde aktuálny leták (odkaz zo stránky reťazca),
+  2. overí, že je čerstvý - platí ešte aspoň ďalšie dva dni,
+  3. prečíta položky a každú overí výpočtom (letaky_parser).
+Trhovú kontrolu (je to naozaj najnižšia cena?) robí main.py potom,
+rovnako ako pri iných zdrojoch.
+
+Zatiaľ: BILLA. Kaufland a Lidl pribudnú po overení ich formátu.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import tempfile
+from datetime import date, datetime, timedelta
+from typing import Optional
+
+import requests
+
+import config
+import letaky_parser
+from models import DealCandidate
+from scrapers.base import BaseScraper
+
+logger = logging.getLogger(__name__)
+
+BILLA_STRANKA = "https://www.billa.sk/letaky-a-akcie/aktualny-letak"
+_PUBLITAS = re.compile(r"https://view\.publitas\.com/[^\"'\\ ]+?\.pdf")
+# "platí od stredy 9. 12. do utorka 15. 12. 2026"
+_PLATI = re.compile(
+    r"platí\s+od\s+\w+\s+(\d{1,2})\.\s?(\d{1,2})\.\s+do\s+\w+\s+(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4})",
+    re.I)
+MAX_VELKOST_PDF = 300 * 1024 * 1024
+MIN_DNI_PLATNOSTI = 2                       # leták, čo dnes-zajtra končí, nestojí za deal
+
+
+def platnost_letaku(text_prvej_strany: str) -> Optional[tuple[date, date]]:
+    """(od, do) z textu prvej strany letáku alebo None."""
+    m = _PLATI.search(text_prvej_strany.replace("\n", " "))
+    if not m:
+        return None
+    d1, m1, d2, m2, rok = (int(x) for x in m.groups())
+    try:
+        koniec = date(rok, m2, d2)
+        # Začiatok môže byť v predošlom roku (leták cez Nový rok).
+        zaciatok = date(rok - (1 if m1 > m2 else 0), m1, d1)
+    except ValueError:
+        return None
+    return zaciatok, koniec
+
+
+def je_cerstvy(platnost: Optional[tuple[date, date]], dnes: Optional[date] = None) -> bool:
+    if not platnost:
+        return False
+    dnes = dnes or date.today()
+    od, do = platnost
+    return od <= dnes + timedelta(days=1) and do >= dnes + timedelta(days=MIN_DNI_PLATNOSTI)
+
+
+def _stiahni_pdf_strany(url: str) -> list[str]:
+    import pypdf
+
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as tmp:
+        stiahnute = 0
+        with requests.get(url, stream=True, timeout=60,
+                          headers={"User-Agent": config.USER_AGENT}) as r:
+            r.raise_for_status()
+            for kus in r.iter_content(1024 * 256):
+                stiahnute += len(kus)
+                if stiahnute > MAX_VELKOST_PDF:
+                    raise RuntimeError("PDF letáku je neočakávane veľké")
+                tmp.write(kus)
+        tmp.flush()
+        reader = pypdf.PdfReader(tmp.name)
+        return [(p.extract_text() or "") for p in reader.pages]
+
+
+class LetakyScraper(BaseScraper):
+    source_name = "letaky"
+
+    def fetch_candidates(self) -> list[DealCandidate]:
+        out: list[DealCandidate] = []
+        for nazov, fn in (("BILLA", self._billa),):
+            try:
+                out.extend(fn())
+            except Exception as e:                  # jeden reťazec nezhodí ostatné
+                logger.warning("Leták %s sa nepodarilo spracovať: %s", nazov, e)
+        return out
+
+    def _billa(self) -> list[DealCandidate]:
+        import http_client
+
+        html = http_client.get(BILLA_STRANKA, check_robots=True) or ""
+        odkazy = list(dict.fromkeys(_PUBLITAS.findall(html)))
+        if not odkazy:
+            logger.warning("BILLA: na stránke nie je odkaz na leták")
+            return []
+        strany = _stiahni_pdf_strany(odkazy[0])
+        platnost = platnost_letaku(strany[0] if strany else "")
+        if not je_cerstvy(platnost):
+            logger.info("BILLA: leták nie je čerstvý (platnosť %s) - preskakujem", platnost)
+            return []
+        polozky = letaky_parser.poloziek_z_letaku(strany)
+        logger.info("BILLA: leták %s - %s, položiek %d", platnost[0], platnost[1], len(polozky))
+        platne_do = platnost[1].strftime("%d.%m.%Y")
+        return [
+            DealCandidate(
+                title=p.nazov, deal_price=p.cena, original_price=p.povodna,
+                explicit_discount_percent=p.zlava, url=BILLA_STRANKA, source="letak-billa",
+                store="BILLA", category_hint="potraviny", valid_until=platne_do,
+                description=f"Akcia z letáku BILLA, platí do {platne_do} alebo do vypredania zásob.",
+            )
+            for p in polozky
+        ]

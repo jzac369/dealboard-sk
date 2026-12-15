@@ -540,6 +540,27 @@ def _pouzi_nuc_lov() -> None:
         logger.warning("NUC lov: obchody sa nepodarilo načítať: %s", e)
 
 
+# ── Týždenný lov z letákov (Dell server) ──────────────────────────────
+# LETAKY_LOV=true: prejde len čerstvé letáky reťazcov a na schválenie
+# pošle najviac LETAKY_DEALOV_NA_TYZDEN dealov. Dealy z letákov sa
+# pridávajú k dennému stropu, nenahrádzajú bežný agent.
+LETAKY_DEALOV_NA_TYZDEN = 10
+
+
+def _letaky_lov_zapnuty() -> bool:
+    import os
+    return os.environ.get("LETAKY_LOV", "").lower() == "true"
+
+
+def _pouzi_letaky_lov() -> None:
+    config.ENABLED_SCRAPERS = ["letaky"]
+    config.MAX_DEALS_PER_RUN = LETAKY_DEALOV_NA_TYZDEN
+    config.MAX_DEALS_PER_DAY += LETAKY_DEALOV_NA_TYZDEN
+    # Z jedného reťazca môže byť väčšina letáku - nechceme výber len z neho.
+    config.MAX_PER_STORE = max(config.MAX_PER_STORE, LETAKY_DEALOV_NA_TYZDEN)
+    logger.info("Lov z letákov: najviac %d dealov", LETAKY_DEALOV_NA_TYZDEN)
+
+
 def main() -> int:
     logger.info("=== Deal Hunter — začiatok behu ===")
 
@@ -563,6 +584,8 @@ def main() -> int:
     nuc_lov = _nuc_lov_zapnuty()
     if nuc_lov:
         _pouzi_nuc_lov()
+    elif _letaky_lov_zapnuty():
+        _pouzi_letaky_lov()
     logger.info("Zapnuté zdroje: %s", ", ".join(config.ENABLED_SCRAPERS))
 
     if config.FEED_DIAGNOSTICS:
