@@ -8,8 +8,9 @@ Spúšťa sa raz týždenne (LETAKY_LOV=true). Postup pre každý reťazec:
 Trhovú kontrolu (je to naozaj najnižšia cena?) robí main.py potom,
 rovnako ako pri iných zdrojoch.
 
-Reťazce: BILLA (PDF cez Publitas) a Fresh (PDF z ich stránky). Kaufland a
-Lidl sa bez rozpoznávania obrazu čítať nedajú (rozdrobený text, obrázky).
+Reťazce: BILLA (PDF cez Publitas). Fresh má v robots.txt zakázané všetky
+boty okrem vyhľadávačov, preto sa nečíta. Kaufland a Lidl sa bez
+rozpoznávania obrazu čítať nedajú (rozdrobený text, obrázky).
 
 Najlacnejšie je tu "najlacnejšie medzi reťazcami v tomto týždni": položka
 postúpi, len ak ju vieme porovnať s rovnakým produktom z iného letáku
@@ -89,7 +90,7 @@ class LetakyScraper(BaseScraper):
 
     def fetch_candidates(self) -> list[DealCandidate]:
         out: list[DealCandidate] = []
-        for nazov, fn in (("BILLA", self._billa), ("FRESH", self._fresh)):
+        for nazov, fn in (("BILLA", self._billa),):
             try:
                 out.extend(fn())
             except Exception as e:                  # jeden reťazec nezhodí ostatné
@@ -121,43 +122,6 @@ class LetakyScraper(BaseScraper):
             )
             for p in polozky
         ]
-
-    def _fresh(self) -> list[DealCandidate]:
-        import http_client
-
-        html = http_client.get(FRESH_STRANKA, check_robots=True) or ""
-        out: list[DealCandidate] = []
-        videne: set[tuple[str, float]] = set()
-        for od, do, nid in _FRESH_LETAKY.findall(html):
-            try:
-                platnost = (datetime.strptime(od, "%d.%m.%Y").date(), datetime.strptime(do, "%d.%m.%Y").date())
-            except ValueError:
-                continue
-            if not je_cerstvy(platnost):
-                logger.info("FRESH: leták %s nie je čerstvý (%s) - preskakujem", nid, platnost)
-                continue
-            strany = _stiahni_pdf_strany(f"https://ifresh.sk/newsletters/{nid}/download")
-            polozky = letaky_parser.poloziek_fresh(strany)
-            logger.info("FRESH: leták %s - %s, položiek %d", nid, platnost[1], len(polozky))
-            for p in polozky:
-                kluc = (p.nazov, p.cena)
-                if kluc in videne:                      # regionálne letáky sa prekrývajú
-                    continue
-                videne.add(kluc)
-                out.append(DealCandidate(
-                    title=p.nazov, deal_price=p.cena, original_price=p.povodna,
-                    explicit_discount_percent=p.zlava, url=FRESH_STRANKA, source="letak-fresh",
-                    store="Fresh", category_hint="potraviny", valid_until=platnost[1].strftime("%d.%m.%Y"),
-                    description=f"Akcia z letáku Fresh, platí do {platnost[1].strftime('%d.%m.%Y')} alebo do vypredania zásob.",
-                ))
-        return out
-
-
-FRESH_STRANKA = "https://ifresh.sk/newsletters"
-# "Platné 10.12.2026 - 16.12.2026 <a href="/newsletters/362/pdf""
-_FRESH_LETAKY = re.compile(
-    r"Platné\s+(\d{2}\.\d{2}\.\d{4})\s*-\s*(\d{2}\.\d{2}\.\d{4}).{0,600}?/newsletters/(\d+)/(?:pdf|download)",
-    re.S)
 
 
 # ── Porovnanie medzi reťazcami ────────────────────────────────────────
